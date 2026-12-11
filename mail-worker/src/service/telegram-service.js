@@ -13,7 +13,8 @@ import emailTextTemplate from '../template/email-text';
 import emailHtmlTemplate from '../template/email-html';
 import verifyUtils from '../utils/verify-utils';
 import domainUtils from '../utils/domain-uitls';
-import {richEmailBody, safeEmailUrl} from '../utils/telegram-rich-email';
+import {buildRichEmail, NEWSLETTER_PREVIEW_NOTE, safeEmailUrl} from '../utils/telegram-rich-email';
+import {htmlToTelegram} from '../utils/telegram-html';
 
 const telegramService = {
 
@@ -53,17 +54,18 @@ const telegramService = {
 		const viewerUrl = origin
 			? `${origin}/api/telegram/getEmail/${await jwtUtils.generateToken(c, {emailId: email.emailId, aud: 'tg-view'}, 7 * 24 * 3600)}`
 			: null;
-		let body = '';
+		let body = '', compact = false;
 		if (tgMsgText === 'show' || tgMsgText === 'show-images') {
 			try {
-				body = richEmailBody(email.content, {showImages: tgMsgText === 'show-images'});
+				({html: body, compact} = buildRichEmail(email.content, {
+					showImages: tgMsgText === 'show-images', hasOriginal: Boolean(viewerUrl),
+				}));
 			} catch {
 				console.error('Could not format Telegram rich notification');
 			}
 		}
 		const notification = {...email, subject: email.subject || '(No subject)'};
 		const header = emailMsgTemplate(notification, tgMsgTo, tgMsgFrom, 'hide').trim();
-		const plain = emailMsgTemplate(notification, tgMsgTo, tgMsgFrom, tgMsgText, {omitImages: true});
 
 		async function send(method, payload) {
 			const response = await fetch(`https://api.telegram.org/bot${tgBotToken}/${method}`, {
@@ -103,6 +105,11 @@ const telegramService = {
 						return;
 					}
 				}
+				// Keep the fallback short too; the original viewer remains available.
+				const plain = compact
+					? [header, htmlToTelegram(email.content, 260, {omitImages: true}), `<i>${NEWSLETTER_PREVIEW_NOTE}</i>`]
+						.filter(Boolean).join('\n\n')
+					: emailMsgTemplate(notification, tgMsgTo, tgMsgFrom, tgMsgText, {omitImages: true});
 				const status = await send('sendMessage', {
 					...common,
 					parse_mode: 'HTML',

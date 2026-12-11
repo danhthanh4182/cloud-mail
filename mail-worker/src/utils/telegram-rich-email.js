@@ -10,6 +10,9 @@ const INLINE = new Map([
 const MAX_BLOCKS = 140;
 const MAX_IMAGES = 12;
 const MAX_HTML = 24000;
+const PREVIEW_BLOCKS = 10;
+const PREVIEW_HTML = 1800;
+export const NEWSLETTER_PREVIEW_NOTE = 'Preview only. Use View original email for the full layout.';
 
 export function escapeTelegramHtml(value) {
 	return String(value ?? '').replace(/[&<>"\u0000]/g, ch => ({
@@ -37,6 +40,13 @@ function hidden(node) {
 		/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all)\s*(?:!important\s*)?(?:;|$)/i.test(style);
 }
 
+function rendered(node) {
+	for (let current = node; current; current = current.parentElement) {
+		if (hidden(current) || OMIT.has(current.localName)) return false;
+	}
+	return true;
+}
+
 function tinyImage(node) {
 	const style = node.getAttribute('style') || '';
 	return ['width', 'height'].some(name => {
@@ -60,17 +70,56 @@ function dataRows(table) {
 		? cells : null;
 }
 
-export function richEmailBody(source, {showImages = false} = {}) {
-	if (!source || source.length > 256 * 1024) return '';
+function pixelDimension(node, name) {
+	// Telegram photos are standalone blocks, not CSS-sized email images. Only
+	// promote known banner-sized assets. Unknown and responsive widths are not
+	// a reliable signal. Inline size takes precedence over HTML attributes.
+	const style = node.getAttribute('style') || '';
+	const rule = new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;]+)`, 'gi');
+	const values = [...style.matchAll(rule)];
+	const value = (values.at(-1)?.[1] ?? node.getAttribute(name) ?? '')
+		.trim().replace(/\s*!important$/i, '');
+	const match = /^(\d+(?:\.\d+)?)(?:px)?$/i.exec(value);
+	return match ? Number(match[1]) : null;
+}
+
+function previewBanner(node) {
+	const width = pixelDimension(node, 'width');
+	const height = pixelDimension(node, 'height');
+	const maxWidth = pixelDimension(node, 'max-width');
+	const maxHeight = pixelDimension(node, 'max-height');
+	return width >= 240 && height >= 72 &&
+		(maxWidth === null || maxWidth >= 240) && (maxHeight === null || maxHeight >= 72);
+}
+
+export function richEmailBody(source, options) {
+	return buildRichEmail(source, options).html;
+}
+
+export function buildRichEmail(source, {showImages = false, hasOriginal = false} = {}) {
+	if (!source) return {html: '', compact: false};
+	if (source.length > 256 * 1024) return {html: '', compact: hasOriginal};
 	const {document} = parseHTML(/<body(?:\s|>)/i.test(source)
 		? source : `<html><body>${source}</body></html>`);
+	// Keep semantic data tables and simple transactional messages as before.
+	const layoutTables = hasOriginal ? Array.from(document.body.querySelectorAll('table'))
+		.filter(table => rendered(table) && !dataRows(table)) : [];
+	const visibleImages = hasOriginal ? Array.from(document.body.querySelectorAll('img')).filter(node =>
+		!tinyImage(node) && rendered(node) &&
+		['src', 'data-src'].some(name => safeEmailUrl(node.getAttribute(name), true))) : [];
+	const compact = layoutTables.length > 0 || visibleImages.length > 1;
 	const out = [];
 	const images = new Set();
 	let pending = '';
 	let blocks = 0;
 	let size = 0;
+	let stopped = false;
 
 	function emit(html, count = 1) {
+		if (compact && (stopped || blocks + count > PREVIEW_BLOCKS || size + html.length > PREVIEW_HTML)) {
+			stopped = true;
+			return;
+		}
 		out.push(html);
 		blocks += count;
 		size += html.length;
@@ -96,7 +145,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 	}
 
 	function visit(node, depth = 0, imageLink = null) {
-		if (depth >= 24 || blocks >= MAX_BLOCKS || size + pending.length > MAX_HTML) return;
+		if (stopped || depth >= 24 || blocks >= MAX_BLOCKS || size + pending.length > MAX_HTML) return;
 		if (node.nodeType !== 1) {
 			pending += inline(node);
 			return;
@@ -110,7 +159,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		if (tag === 'img') {
 			if (tinyImage(node)) return;
 			const alt = (node.getAttribute('alt') || '').trim().slice(0, 160);
-			if (showImages) {
+			if (showImages && (!compact || (!images.size && previewBanner(node)))) {
 				const src = safeEmailUrl(node.getAttribute('src'), true) || safeEmailUrl(node.getAttribute('data-src'), true);
 				if (src && images.size < MAX_IMAGES && !images.has(src)) {
 					flush();
@@ -122,7 +171,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 					return;
 				}
 			}
-			if (alt && !/^(image|photo|banner)$/i.test(alt)) {
+			if (!compact && alt && !/^(image|photo|banner)$/i.test(alt)) {
 				pending += imageLink
 					? ` <a href="${escapeTelegramHtml(imageLink)}">${escapeTelegramHtml(alt)}</a> `
 					: ` ${escapeTelegramHtml(alt)} `;
@@ -138,6 +187,16 @@ export function richEmailBody(source, {showImages = false} = {}) {
 				const body = rows.map(row => `<tr>${row.map(cell =>
 					`<${cell.localName}>${inline(cell).trim()}</${cell.localName}>`).join('')}</tr>`).join('');
 				emit(`<table>${body}</table>`, rows.length + 1);
+				return;
+			}
+		}
+		if (compact && tag === 'tr' && !node.querySelector('table, img, pre, ul, ol')) {
+			const cells = Array.from(node.children)
+				.filter(cell => /^(td|th)$/.test(cell.localName) && !hidden(cell))
+				.map(cell => inline(cell).trim()).filter(Boolean);
+			if (cells.length > 1) {
+				flush();
+				emit(`<p>${cells.join(' · ')}</p>`);
 				return;
 			}
 		}
@@ -171,5 +230,10 @@ export function richEmailBody(source, {showImages = false} = {}) {
 
 	for (const child of document.body.childNodes) visit(child);
 	flush();
-	return blocks < MAX_BLOCKS && size <= MAX_HTML ? out.join('\n') : '';
+	if (compact) {
+		// If the first meaningful block itself exceeds the budget, let the bot
+		// use its bounded text fallback instead of sending an empty preview.
+		return {html: out.length ? [...out, `<p><i>${NEWSLETTER_PREVIEW_NOTE}</i></p>`].join('\n') : '', compact};
+	}
+	return {html: blocks < MAX_BLOCKS && size <= MAX_HTML ? out.join('\n') : '', compact};
 }
