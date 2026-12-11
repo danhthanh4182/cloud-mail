@@ -118,3 +118,66 @@ describe('original email viewer', () => {
 		expect(message.querySelector('script, [onload], [onerror]')).toBeNull();
 	});
 });
+
+describe('Telegram newsletter preview', () => {
+	const newsletter = `<table role="presentation"><tr><td>
+		<a href="https://shop.example.test/promo"><img src="https://cdn.example.test/banner.png" width="600" height="160" alt="Ưu đãi"></a>
+		<a href="https://shop.example.test/sp"><img src="https://cdn.example.test/logo.png" style="width: 48px; height: 48px" alt="Logo"></a>
+		<img src="https://cdn.example.test/unknown.png">
+		${Array.from({length: 25}, (_, i) => `<table><tr><td><a href="https://shop.example.test/p/${i}">Mặt hàng ${i}</a></td><td>₫ 69.000</td></tr></table>`).join('')}
+	</td></tr></table>`;
+	const run = async (content, status = 200) => {
+		const fetch = vi.fn().mockResolvedValueOnce(new Response(null, {status}))
+			.mockResolvedValue(new Response(null, {status: 200}));
+		vi.stubGlobal('fetch', fetch);
+		await telegramService.sendEmailToBot({}, {emailId: 1, subject: 'Ưu đãi hôm nay', content});
+		return fetch.mock.calls.map(([url, {body}]) => ({method: url.split('/').at(-1), ...JSON.parse(body)}));
+	};
+	it('keeps one true banner and a short, linked preview instead of expanding small logos and the full catalog', async () => {
+		configure('show-images', '123');
+		const [payload] = await run(newsletter);
+		expect(payload.method).toBe('sendRichMessage');
+		const html = payload.rich_message.html;
+		expect(html).toContain('banner.png');
+		expect(html.match(/<img\b/g)).toHaveLength(1);
+		expect(html).not.toMatch(/logo\.png|unknown\.png/);
+		expect(html).toContain('href="https://shop.example.test/p/0">Mặt hàng 0</a> · ₫ 69.000');
+		expect(html).not.toContain('Mặt hàng 24');
+		expect(html).toContain('Preview only');
+		expect(payload.reply_markup.inline_keyboard[0][0].web_app.url).toContain('viewer-token');
+	});
+	it('bounds the plain fallback on a definite rejection without losing the viewer button', async () => {
+		configure();
+		const [, fallback] = await run(newsletter, 400);
+		expect(fallback.method).toBe('sendMessage');
+		expect(fallback.text).toContain('Mặt hàng 0');
+		expect(fallback.text).not.toContain('Mặt hàng 24');
+		expect(fallback.text).toContain('Preview only');
+		expect(fallback.reply_markup.inline_keyboard[0][0].url).toContain('viewer-token');
+	});
+	it('keeps Show Text image-free and leaves a semantic data table intact', async () => {
+		configure('show');
+		const [payload] = await run('<table><tr><th>Tên</th><th>Giá</th></tr><tr><td>Túi</td><td>₫ 69.000</td></tr></table>');
+		expect(payload.rich_message.html).toContain('<th>Tên</th><th>Giá</th>');
+		expect(payload.rich_message.html).not.toMatch(/Preview only|<img/);
+		const [textOnly] = await run(newsletter);
+		expect(textOnly.rich_message.html).not.toContain('<img');
+	});
+	it('keeps oversized newsletters on the bounded text fallback', async () => {
+		configure();
+		const [payload] = await run(newsletter + '<p>' + 'Nội dung '.repeat(50000) + '</p>');
+		expect(payload.method).toBe('sendMessage');
+		expect(payload.text).toContain('Mặt hàng 0');
+		expect(payload.text).not.toContain('Mặt hàng 24');
+		expect(payload.text).toContain('Preview only');
+	});
+	it('does not deliberately shorten the rich body if no original-view link is available', async () => {
+		configure();
+		vi.mocked(settingService.query).mockResolvedValueOnce({
+			tgChatId: '-100123', tgMsgText: 'show-images', tgBotToken: 'fixture',
+		});
+		const [payload] = await run(newsletter);
+		expect(payload.rich_message.html).toContain('Mặt hàng 24');
+		expect(payload.rich_message.html).not.toContain('Preview only');
+	});
+});
