@@ -40,6 +40,13 @@ function hidden(node) {
 		/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all)\s*(?:!important\s*)?(?:;|$)/i.test(style);
 }
 
+function rendered(node) {
+	for (let current = node; current; current = current.parentElement) {
+		if (hidden(current) || OMIT.has(current.localName)) return false;
+	}
+	return true;
+}
+
 function tinyImage(node) {
 	const style = node.getAttribute('style') || '';
 	return ['width', 'height'].some(name => {
@@ -96,18 +103,11 @@ export function buildRichEmail(source, {showImages = false, hasOriginal = false}
 		? source : `<html><body>${source}</body></html>`);
 	// Keep semantic data tables and simple transactional messages as before.
 	const layoutTables = hasOriginal ? Array.from(document.body.querySelectorAll('table'))
-		.filter(table => !hidden(table) && !dataRows(table)) : [];
-	const visibleImages = hasOriginal ? Array.from(document.body.querySelectorAll('img')).filter(node => {
-		if (tinyImage(node) || !['src', 'data-src'].some(name => safeEmailUrl(node.getAttribute(name), true))) return false;
-		for (let current = node; current; current = current.parentElement) {
-			if (hidden(current) || OMIT.has(current.localName)) return false;
-		}
-		return true;
-	}) : [];
+		.filter(table => rendered(table) && !dataRows(table)) : [];
+	const visibleImages = hasOriginal ? Array.from(document.body.querySelectorAll('img')).filter(node =>
+		!tinyImage(node) && rendered(node) &&
+		['src', 'data-src'].some(name => safeEmailUrl(node.getAttribute(name), true))) : [];
 	const compact = layoutTables.length > 0 || visibleImages.length > 1;
-	// Some short transactional emails have a single unsized linked hero.
-	// Keep that existing behavior, but never guess in a multi-item layout.
-	const singleImage = layoutTables.length <= 1 && visibleImages.length === 1 ? visibleImages[0] : null;
 	const out = [];
 	const images = new Set();
 	let pending = '';
@@ -159,10 +159,7 @@ export function buildRichEmail(source, {showImages = false, hasOriginal = false}
 		if (tag === 'img') {
 			if (tinyImage(node)) return;
 			const alt = (node.getAttribute('alt') || '').trim().slice(0, 160);
-			const legacyHero = node === singleImage && node.parentElement?.localName === 'a' &&
-				!['width', 'height'].some(name => node.hasAttribute(name)) &&
-				!/(?:^|;)\s*(?:max-)?(?:width|height)\s*:/i.test(node.getAttribute('style') || '');
-			if (showImages && (!compact || (!images.size && (previewBanner(node) || legacyHero)))) {
+			if (showImages && (!compact || (!images.size && previewBanner(node)))) {
 				const src = safeEmailUrl(node.getAttribute('src'), true) || safeEmailUrl(node.getAttribute('data-src'), true);
 				if (src && images.size < MAX_IMAGES && !images.has(src)) {
 					flush();

@@ -4,7 +4,7 @@ import emailHtmlTemplate from '../../src/template/email-html';
 import settingService from '../../src/service/setting-service';
 import telegramService from '../../src/service/telegram-service';
 import jwtUtils from '../../src/utils/jwt-utils';
-import {richEmailBody} from '../../src/utils/telegram-rich-email';
+import {buildRichEmail, richEmailBody} from '../../src/utils/telegram-rich-email';
 
 const content = `
 <style>.header { color: #d54; }</style>
@@ -54,7 +54,8 @@ describe('Telegram rich email', () => {
 		configure();
 		const fetch = vi.fn(async () => Response.json({ok: true}));
 		vi.stubGlobal('fetch', fetch);
-		await telegramService.sendEmailToBot({}, {emailId: 1, subject: 'Offer', code: '123456', content});
+		const sizedBanner = content.replace('alt="Cập nhật thông tin thanh toán"', 'width="600" height="160" alt="Cập nhật thông tin thanh toán"');
+		await telegramService.sendEmailToBot({}, {emailId: 1, subject: 'Offer', code: '123456', content: sizedBanner});
 		expect(fetch).toHaveBeenCalledOnce();
 		const [url, init] = fetch.mock.calls[0];
 		expect(url).toMatch(/\/sendRichMessage$/);
@@ -133,6 +134,32 @@ describe('Telegram newsletter preview', () => {
 		await telegramService.sendEmailToBot({}, {emailId: 1, subject: 'Ưu đãi hôm nay', content});
 		return fetch.mock.calls.map(([url, {body}]) => ({method: url.split('/').at(-1), ...JSON.parse(body)}));
 	};
+	it('does not truncate visible paragraphs because of a nested hidden presentation table', () => {
+		const source = '<div style="display:none"><table role="presentation"><tr><td>Hidden content</td></tr></table></div>'
+			+ Array.from({length: 12}, (_, index) => `<p>Visible paragraph ${index + 1}</p>`).join('');
+		const result = buildRichEmail(source, {hasOriginal: true, showImages: true});
+		expect(result.compact).toBe(false);
+		expect(result.html).toContain('Visible paragraph 12');
+		expect(result.html).not.toMatch(/Hidden content|Preview only/);
+	});
+	it('does not promote a single CSS-sized newsletter logo to a Telegram photo', () => {
+		const source = '<style>.brand { width: 48px; height: 48px }</style>'
+			+ '<table role="presentation"><tr><td>'
+			+ '<a href="https://shop.example.test"><img class="brand" src="https://cdn.example.test/logo.png" alt="Brand"></a>'
+			+ '<p>Thông tin ưu đãi</p></td></tr></table>';
+		const result = buildRichEmail(source, {hasOriginal: true, showImages: true});
+		expect(result.compact).toBe(true);
+		expect(result.html).toContain('Thông tin ưu đãi');
+		expect(result.html).not.toMatch(/<img|logo\.png|Open image link/);
+	});
+	it('retains a single unsized linked image in a simple transactional message', () => {
+		const result = buildRichEmail('<a href="https://shop.example.test/receipt">'
+			+ '<img src="https://cdn.example.test/receipt.png" alt="Receipt"></a><p>Your receipt</p>',
+		{hasOriginal: true, showImages: true});
+		expect(result.compact).toBe(false);
+		expect(result.html).toContain('<img src="https://cdn.example.test/receipt.png"/>');
+		expect(result.html).toContain('Your receipt');
+	});
 	it('keeps one true banner and a short, linked preview instead of expanding small logos and the full catalog', async () => {
 		configure('show-images', '123');
 		const [payload] = await run(newsletter);
