@@ -10,10 +10,10 @@ const INLINE = new Map([
 const MAX_BLOCKS = 140;
 const MAX_IMAGES = 12;
 const MAX_HTML = 24000;
-// Padding colour matching the owner's Telegram dark bubble (#222e3a,
-// sampled from his TEST-55 screenshot). Telegram flattens transparent
-// padding in photo blocks to white, so pad with the bubble colour.
-const PAD_BG = '222e3a';
+// Padding colour: white for now (owner paused dark-bubble padding
+// 2026-12-18; keep declared size/alignment, white pad). Telegram
+// flattens transparent padding in photo blocks to white anyway.
+const PAD_BG = 'ffffff';
 
 export function escapeTelegramHtml(value) {
 	return String(value ?? '').replace(/[&<>"\u0000]/g, ch => ({
@@ -110,7 +110,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		}
 		const data = btoa(binary)
 			.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=4&bg=${PAD_BG}"/>`);
+		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=5&bg=${PAD_BG}"/>`);
 	}
 
 	function flush() {
@@ -212,7 +212,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 							encodeURIComponent(src.replace(/^https?:\/\//, '')) +
 							`&w=${tw}&h=${th}&output=png`;
 						const padded = 'https://wsrv.nl/?url=' + encodeURIComponent(inner) +
-							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=${PAD_BG}&output=png&we&v=dark2`;
+							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=${PAD_BG}&output=png&we&v=white1`;
 						if (dw && !dw.pct && dw.v <= 130) {
 							flushText();
 							collage.push({src, padded, w: dw.v, align});
