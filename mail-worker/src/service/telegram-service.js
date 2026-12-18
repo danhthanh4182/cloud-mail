@@ -54,6 +54,11 @@ const telegramService = {
 			? `${origin}/api/telegram/getEmail/${await jwtUtils.generateToken(c, {emailId: email.emailId, aud: 'tg-view'}, 7 * 24 * 3600)}`
 			: null;
 		let body = '';
+		// Diagnostic record (no token/content) so preview failures can be
+		// verified from system evidence instead of screenshots alone.
+		const diag = {ts: new Date().toISOString(), emailId: email.emailId,
+			subject: (email.subject || '').slice(0, 120), tgMsgText,
+			bodyLen: 0, imgHosts: [], validator: [], attempts: [], error: null};
 		if (tgMsgText === 'show' || tgMsgText === 'show-images') {
 			try {
 				body = richEmailBody(email.content, {showImages: tgMsgText === 'show-images'});
@@ -86,17 +91,27 @@ const telegramService = {
 						ok = ![400, 404, 410].includes(res.status) &&
 							!((res.status === 200 || res.status === 206) &&
 								!(res.headers.get('content-type') || '').startsWith('image/'));
+						diag.validator.push({host: new URL(url).host, status: res.status,
+							type: res.headers.get('content-type'), kept: ok});
 						if (!ok) console.error('Telegram preview image dropped', res.status, new URL(url).host);
 						if (res.body) {
 							try { await res.body.cancel(); } catch { /* already closed */ }
 						}
-					} catch { /* validator unreachable: keep, Telegram fetches it */ }
+					} catch (e) {
+						diag.validator.push({host: (() => { try { return new URL(url).host; } catch { return '?'; } })(),
+							status: 'fetch-error', error: String(e && e.message || e).slice(0, 160), kept: true});
+					}
 					if (!ok) body = body.split(m[0]).join('');
 				}
-			} catch {
-				console.error('Could not format Telegram rich notification');
+			} catch (e) {
+				diag.error = 'rich-format: ' + String(e && e.stack || e).slice(0, 500);
+				console.error('Could not format Telegram rich notification', diag.error);
 			}
 		}
+		diag.bodyLen = body.length;
+		diag.imgHosts = [...body.matchAll(/<img src="([^"]+)"\/>/g)]
+			.map(m => { try { return new URL(m[1].replace(/&amp;/g, '&')).host; } catch { return '?'; } });
+		diag.hasTable = body.includes('<table');
 		const notification = {...email, subject: email.subject || '(No subject)'};
 		const header = emailMsgTemplate(notification, tgMsgTo, tgMsgFrom, 'hide').trim();
 		const plain = emailMsgTemplate(notification, tgMsgTo, tgMsgFrom, tgMsgText, {omitImages: true});
@@ -107,8 +122,9 @@ const telegramService = {
 				headers: {'Content-Type': 'application/json'},
 				body: JSON.stringify(payload),
 			});
+			const detail = await response.text().catch(() => '');
+			diag.attempts.push({method, status: response.status, detail: detail.slice(0, 400)});
 			if (response.status >= 300) {
-				const detail = await response.text().catch(() => '');
 				console.error('Telegram API rejected', method, response.status, detail.slice(0, 300));
 			}
 			return response.status;
@@ -171,11 +187,20 @@ const telegramService = {
 					link_preview_options: {is_disabled: true},
 				});
 				if (status >= 300) console.error('Telegram notification failed', status);
-			} catch {
+			} catch (e) {
 				// A network error can occur after delivery. Avoid a duplicate message.
+				diag.attempts.push({method: 'exception', error: String(e && e.stack || e).slice(0, 400)});
 				console.error('Telegram notification delivery status is unknown');
 			}
 		}));
+		console.log('Telegram preview diag', JSON.stringify(diag));
+		try {
+			const kv = c.env && c.env.kv;
+			if (kv) {
+				await kv.put('tg-preview-diag:last', JSON.stringify(diag), {expirationTtl: 86400});
+				await kv.put(`tg-preview-diag:${email.emailId}`, JSON.stringify(diag), {expirationTtl: 86400});
+			}
+		} catch { /* diagnostic only */ }
 
 	}
 
