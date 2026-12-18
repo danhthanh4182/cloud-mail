@@ -37,8 +37,8 @@ describe('Telegram rich email', () => {
 	it('renders the linked banner before the text and preserves a semantic table', () => {
 		const result = richEmailBody(content, {showImages: true});
 		expect(result).toContain('<img src="https://cdn.example.test/banner.png?a=1&amp;b=2"');
-		expect(result).toContain('<a href="https://shop.example.test/affiliate">Cập nhật thông tin thanh toán</a>');
-		expect(result).toContain('<table><tr><th>Mục</th><th>Giá</th>');
+		expect(result).not.toContain('Open image link');
+		expect(result).toContain('<table bordered striped><tr><th>Mục</th><th>Giá</th>');
 		expect(result.indexOf('<img')).toBeLessThan(result.indexOf('Chào bạn'));
 		expect(result).not.toMatch(/pixel\.png|logo\.png|javascript:|<style|📷/);
 		expect(richEmailBody(content)).not.toContain('cdn.example.test');
@@ -52,11 +52,12 @@ describe('Telegram rich email', () => {
 
 	it('sends rich HTML, keeps one-tap OTP and links to the original email in a group', async () => {
 		configure();
-		const fetch = vi.fn(async () => Response.json({ok: true}));
+		const fetch = vi.fn(async url => String(url).includes('cdn.example.test')
+			? new Response(new Uint8Array([137]), {status: 206, headers: {'content-type': 'image/png'}})
+			: Response.json({ok: true}));
 		vi.stubGlobal('fetch', fetch);
 		await telegramService.sendEmailToBot({}, {emailId: 1, subject: 'Offer', code: '123456', content});
-		expect(fetch).toHaveBeenCalledOnce();
-		const [url, init] = fetch.mock.calls[0];
+		const [url, init] = fetch.mock.calls.at(-1);
 		expect(url).toMatch(/\/sendRichMessage$/);
 		const payload = JSON.parse(init.body);
 		expect(payload.rich_message.html).toContain('<img');
@@ -68,17 +69,22 @@ describe('Telegram rich email', () => {
 
 	it('falls back to one ordinary message on definite rich rejection only', async () => {
 		configure('show-images', '123');
+		const image = () => new Response(new Uint8Array([137]),
+			{status: 206, headers: {'content-type': 'image/png'}});
 		const fetch = vi.fn()
+			.mockResolvedValueOnce(image())
 			.mockResolvedValueOnce(Response.json({ok: false, error_code: 400}, {status: 400}))
 			.mockResolvedValueOnce(Response.json({ok: true}))
+			.mockResolvedValueOnce(image())
 			.mockResolvedValueOnce(new Response(null, {status: 503}));
 		vi.stubGlobal('fetch', fetch);
 		const message = {emailId: 1, subject: 'Offer', content};
 		await telegramService.sendEmailToBot({}, message);
 		await telegramService.sendEmailToBot({}, message);
 		expect(fetch.mock.calls.map(([url]) => url.split('/').at(-1)))
-			.toEqual(['sendRichMessage', 'sendMessage', 'sendRichMessage']);
-		const fallback = JSON.parse(fetch.mock.calls[1][1].body);
+			.toEqual(['banner.png?a=1&b=2', 'sendRichMessage', 'sendMessage',
+				'banner.png?a=1&b=2', 'sendRichMessage']);
+		const fallback = JSON.parse(fetch.mock.calls[2][1].body);
 		expect(fallback.link_preview_options.is_disabled).toBe(true);
 		expect(fallback.text).not.toMatch(/<img|📷|cdn\.example\.test/);
 		expect(fallback.reply_markup.inline_keyboard[0][0].web_app.url).toContain('viewer-token');

@@ -57,6 +57,31 @@ const telegramService = {
 		if (tgMsgText === 'show' || tgMsgText === 'show-images') {
 			try {
 				body = richEmailBody(email.content, {showImages: tgMsgText === 'show-images'});
+				// Telegram rejects the whole rich message when one img URL
+				// is broken, so validate each image first and drop only
+				// definitively broken/non-image URLs. A 403 is kept:
+				// bot-blocking is not a broken image, and Telegram fetches
+				// with its own User-Agent.
+				for (const m of [...body.matchAll(/<img src="([^"]+)"\/>/g)]) {
+					const url = m[1].replace(/&amp;/g, '&');
+					let ok = false;
+					try {
+						const res = await fetch(url, {
+							headers: {
+								Range: 'bytes=0-1023',
+								'User-Agent': 'Mozilla/5.0 (compatible; CloudMailPreview/1.0; +https://mail.danhthanh.dev)',
+							},
+							signal: AbortSignal.timeout(4000),
+						});
+						ok = res.status === 403 ||
+							((res.status === 200 || res.status === 206) &&
+								(res.headers.get('content-type') || '').startsWith('image/'));
+						if (res.body) {
+							try { await res.body.cancel(); } catch { /* already closed */ }
+						}
+					} catch { /* unreachable image: drop it */ }
+					if (!ok) body = body.split(m[0]).join('');
+				}
 			} catch {
 				console.error('Could not format Telegram rich notification');
 			}

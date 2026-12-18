@@ -48,14 +48,16 @@ function tinyImage(node) {
 
 function dataRows(table) {
 	if (['presentation', 'none'].includes(table.getAttribute('role')?.toLowerCase()) ||
-		table.querySelector('table, img, pre, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, [colspan], [rowspan]')) {
+		table.querySelector('table, img, pre, ul, ol, blockquote, h1, h2, h3, h4, h5, h6')) {
 		return null;
 	}
 	const rows = Array.from(table.querySelectorAll('tr')).filter(row => !hidden(row));
 	const cells = rows.map(row => Array.from(row.children)
 		.filter(cell => /^(td|th)$/.test(cell.localName) && !hidden(cell)));
-	const columns = cells[0]?.length;
-	return columns && columns <= 20 && cells.every(row => row.length === columns) &&
+	const span = cell => Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
+	const columns = cells[0]?.reduce((n, cell) => n + span(cell), 0);
+	return columns && columns <= 20 &&
+		cells.every(row => row.reduce((n, cell) => n + span(cell), 0) <= columns) &&
 		(cells[0].some(cell => cell.localName === 'th') || table.getAttribute('role') === 'table')
 		? cells : null;
 }
@@ -76,7 +78,31 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		size += html.length;
 	}
 
+	// Consecutive small icons/logos (declared width <= 130px) are grouped
+	// into one horizontal row image at their declared sizes, instead of
+	// stacking full-width. Telegram rich <img> has no size/alignment
+	// attributes, so the row is composited by the render service.
+	const collage = [];
+	function flushCollage() {
+		if (!collage.length) return;
+		const items = collage.splice(0, collage.length);
+		if (items.length === 1) {
+			emit(`<img src="${escapeTelegramHtml(items[0].padded)}"/>`);
+			return;
+		}
+		const data = btoa(unescape(encodeURIComponent(JSON.stringify(
+			items.map(it => ({src: it.src, w: it.w, align: it.align}))))))
+			.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}"/>`);
+	}
+
 	function flush() {
+		flushCollage();
+		if (pending.trim()) emit(`<p>${pending.trim()}</p>`);
+		pending = '';
+	}
+
+	function flushText() {
 		if (pending.trim()) emit(`<p>${pending.trim()}</p>`);
 		pending = '';
 	}
@@ -109,20 +135,72 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		}
 		if (tag === 'img') {
 			if (tinyImage(node)) return;
-			const alt = (node.getAttribute('alt') || '').trim().slice(0, 160);
+			const alt0 = (node.getAttribute('alt') || '').trim();
+			const src0 = node.getAttribute('src') || node.getAttribute('data-src') || '';
+			const style0 = node.getAttribute('style') || '';
+			// Only tracking pixels/spacers are dropped; social icons and
+			// logos are kept and sized by their declared dimensions.
+			if (/tracking|pixel|spacer/i.test(`${alt0} ${src0}`)) return;
+			const dim = (attr, prop) => {
+				const m = new RegExp(`${prop}\\s*:\\s*(\\d+(?:\\.\\d+)?)(px|%)`, 'i').exec(style0);
+				if (m) return {v: parseFloat(m[1]), pct: m[2] === '%'};
+				const a = (node.getAttribute(attr) || '').trim();
+				const m2 = /^(\d+(?:\.\d+)?)(px|%)?$/.exec(a);
+				return m2 ? {v: parseFloat(m2[1]), pct: m2[2] === '%'} : null;
+			};
+			const dw = dim('width', 'width') || dim('width', 'max-width');
+			const dh = dim('height', 'height');
+			const isLogo = /logo|brand/i.test(`${alt0} ${src0}`);
+			let align = 'left';
+			if (/margin[^;]*auto/i.test(style0) && !/margin-left\s*:\s*0/i.test(style0)) align = 'center';
+			if (/float\s*:\s*right/i.test(style0)) align = 'right';
+			for (let p = node.parentNode, d = 0; p && d < 6; p = p.parentNode, d++) {
+				if (!p.getAttribute) continue;
+				const pa = (p.getAttribute('align') || '').toLowerCase();
+				const ps = p.getAttribute('style') || '';
+				const ta = (/text-align\s*:\s*(left|center|right)/i.exec(ps) || [])[1];
+				if (ta) { align = ta.toLowerCase(); break; }
+				if (['center', 'right', 'left'].includes(pa)) { align = pa; break; }
+				if (/margin\s*:\s*[^;]*auto/i.test(ps)) { align = 'center'; break; }
+			}
+			const alt = alt0.slice(0, 160);
 			if (showImages) {
-				const src = safeEmailUrl(node.getAttribute('src'), true) || safeEmailUrl(node.getAttribute('data-src'), true);
+				let src = safeEmailUrl(node.getAttribute('src'), true) || safeEmailUrl(node.getAttribute('data-src'), true);
 				if (src && images.size < MAX_IMAGES && !images.has(src)) {
-					flush();
 					images.add(src);
-					emit(`<img src="${escapeTelegramHtml(src)}"/>`);
-					if (imageLink) {
-						emit(`<p><a href="${escapeTelegramHtml(imageLink)}">${escapeTelegramHtml(alt || 'Open image link')}</a></p>`);
+					// One rich-message bubble in mail order. Telegram rich
+					// <img> ignores CSS size and stretches full bubble
+					// width, so images declared smaller than the 600px
+					// mail width are padded onto a 1200px white canvas
+					// via wsrv.nl: the image occupies declaredWidth/600
+					// of the bubble, aligned as in the mail. The canvas
+					// aspect is capped at 4.6:1 so Telegram does not
+					// letterbox it with blurred bars.
+					let f = null;
+					if (dw && dw.v > 0) f = dw.pct ? dw.v / 100 : dw.v / 600;
+					else if (isLogo) f = 0.35;
+					if (f !== null && f < 0.93) {
+						const aspect = (dw && !dw.pct && dh && !dh.pct && dw.v > 0 && dh.v > 0)
+							? dh.v / dw.v : (isLogo ? 0.34 : 0.56);
+						f = Math.max(0.06, Math.min(0.92, f));
+						const ch = Math.max(Math.round(1200 / 4.6), Math.round(1200 * f * aspect));
+						const padded = 'https://wsrv.nl/?url=' +
+							encodeURIComponent(src.replace(/^https?:\/\//, '')) +
+							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=ffffff&output=png`;
+						if (dw && !dw.pct && dw.v <= 130) {
+							flushText();
+							collage.push({src, padded, w: dw.v, align});
+							if (collage.length >= 10) flushCollage();
+							return;
+						}
+						src = padded;
 					}
+					flush();
+					emit(`<img src="${escapeTelegramHtml(src)}"/>`);
 					return;
 				}
 			}
-			if (alt && !/^(image|photo|banner)$/i.test(alt)) {
+			if (!showImages && alt && !/^(image|photo|banner)$/i.test(alt)) {
 				pending += imageLink
 					? ` <a href="${escapeTelegramHtml(imageLink)}">${escapeTelegramHtml(alt)}</a> `
 					: ` ${escapeTelegramHtml(alt)} `;
@@ -135,9 +213,16 @@ export function richEmailBody(source, {showImages = false} = {}) {
 				flush();
 				const caption = node.querySelector('caption');
 				if (caption) emit(`<p>${inline(caption).trim()}</p>`);
-				const body = rows.map(row => `<tr>${row.map(cell =>
-					`<${cell.localName}>${inline(cell).trim()}</${cell.localName}>`).join('')}</tr>`).join('');
-				emit(`<table>${body}</table>`, rows.length + 1);
+				const body = rows.map(row => `<tr>${row.map(cell => {
+					const cs = parseInt(cell.getAttribute('colspan') || '1', 10) || 1;
+					const rs = parseInt(cell.getAttribute('rowspan') || '1', 10) || 1;
+					const al = (cell.getAttribute('align') ||
+						(/text-align\s*:\s*(left|center|right)/i.exec(cell.getAttribute('style') || '') || [])[1] || '').toLowerCase();
+					const attrs = (cs > 1 ? ` colspan="${cs}"` : '') + (rs > 1 ? ` rowspan="${rs}"` : '') +
+						(/^(left|center|right)$/.test(al) ? ` align="${al}"` : '');
+					return `<${cell.localName}${attrs}>${inline(cell).trim()}</${cell.localName}>`;
+				}).join('')}</tr>`).join('');
+				emit(`<table bordered striped>${body}</table>`, rows.length + 1);
 				return;
 			}
 		}
