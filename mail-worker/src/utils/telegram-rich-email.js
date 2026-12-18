@@ -110,7 +110,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		}
 		const data = btoa(binary)
 			.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=3"/>`);
+		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=4&bg=${PAD_BG}"/>`);
 	}
 
 	function flush() {
@@ -212,7 +212,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 							encodeURIComponent(src.replace(/^https?:\/\//, '')) +
 							`&w=${tw}&h=${th}&output=png`;
 						const padded = 'https://wsrv.nl/?url=' + encodeURIComponent(inner) +
-							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=${PAD_BG}&output=png&we`;
+							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=${PAD_BG}&output=png&we&v=dark2`;
 						if (dw && !dw.pct && dw.v <= 130) {
 							flushText();
 							collage.push({src, padded, w: dw.v, align});
