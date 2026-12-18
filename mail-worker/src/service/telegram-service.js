@@ -64,7 +64,12 @@ const telegramService = {
 				// with its own User-Agent.
 				for (const m of [...body.matchAll(/<img src="([^"]+)"\/>/g)]) {
 					const url = m[1].replace(/&amp;/g, '&');
-					let ok = false;
+					// Keep the image unless it is definitively broken.
+					// A validator fetch failure (timeout, egress block,
+					// 403/5xx) must not strip a good logo/icon row:
+					// Telegram fetches media itself, and a 400 from
+					// Telegram still triggers the strip-and-retry below.
+					let ok = true;
 					try {
 						// The icon-row composite is generated on first fetch and
 						// cached by the render service: fetch it fully with a
@@ -78,13 +83,14 @@ const telegramService = {
 							},
 							signal: AbortSignal.timeout(isRow ? 15000 : 4000),
 						});
-						ok = res.status === 403 ||
-							((res.status === 200 || res.status === 206) &&
-								(res.headers.get('content-type') || '').startsWith('image/'));
+						ok = ![400, 404, 410].includes(res.status) &&
+							!((res.status === 200 || res.status === 206) &&
+								!(res.headers.get('content-type') || '').startsWith('image/'));
+						if (!ok) console.error('Telegram preview image dropped', res.status, new URL(url).host);
 						if (res.body) {
 							try { await res.body.cancel(); } catch { /* already closed */ }
 						}
-					} catch { /* unreachable image: drop it */ }
+					} catch { /* validator unreachable: keep, Telegram fetches it */ }
 					if (!ok) body = body.split(m[0]).join('');
 				}
 			} catch {
@@ -132,6 +138,16 @@ const telegramService = {
 					// logo, text and tables, before plain-text fallback.
 					if (status === 400 && body.includes('render.mail.danhthanh.dev/row')) {
 						const stripped = body.replace(/<img src="https:\/\/render\.mail\.danhthanh\.dev\/row[^"]*"\/>/g, '');
+						status = await send('sendRichMessage', {
+							...common,
+							rich_message: {html: `<p>${header.replace(/\r?\n/g, '<br>')}</p>\n${stripped}`},
+						});
+						if (status >= 200 && status < 300) return;
+					}
+					if (status === 400 && body.includes('<img ')) {
+						// Last rich retry without any image keeps text and
+						// tables in one bubble instead of plain fallback.
+						const stripped = body.replace(/<img src="[^"]*"\/>/g, '');
 						status = await send('sendRichMessage', {
 							...common,
 							rich_message: {html: `<p>${header.replace(/\r?\n/g, '<br>')}</p>\n${stripped}`},

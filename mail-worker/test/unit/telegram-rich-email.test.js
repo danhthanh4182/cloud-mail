@@ -74,6 +74,7 @@ describe('Telegram rich email', () => {
 		const fetch = vi.fn()
 			.mockResolvedValueOnce(image())
 			.mockResolvedValueOnce(Response.json({ok: false, error_code: 400}, {status: 400}))
+			.mockResolvedValueOnce(Response.json({ok: false, error_code: 400}, {status: 400}))
 			.mockResolvedValueOnce(Response.json({ok: true}))
 			.mockResolvedValueOnce(image())
 			.mockResolvedValueOnce(new Response(null, {status: 503}));
@@ -82,9 +83,9 @@ describe('Telegram rich email', () => {
 		await telegramService.sendEmailToBot({}, message);
 		await telegramService.sendEmailToBot({}, message);
 		expect(fetch.mock.calls.map(([url]) => url.split('/').at(-1)))
-			.toEqual(['banner.png?a=1&b=2', 'sendRichMessage', 'sendMessage',
+			.toEqual(['banner.png?a=1&b=2', 'sendRichMessage', 'sendRichMessage', 'sendMessage',
 				'banner.png?a=1&b=2', 'sendRichMessage']);
-		const fallback = JSON.parse(fetch.mock.calls[2][1].body);
+		const fallback = JSON.parse(fetch.mock.calls[3][1].body);
 		expect(fallback.link_preview_options.is_disabled).toBe(true);
 		expect(fallback.text).not.toMatch(/<img|📷|cdn\.example\.test/);
 		expect(fallback.reply_markup.inline_keyboard[0][0].web_app.url).toContain('viewer-token');
