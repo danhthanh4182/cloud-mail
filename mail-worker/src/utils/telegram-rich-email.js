@@ -56,9 +56,14 @@ function dataRows(table) {
 		.filter(cell => /^(td|th)$/.test(cell.localName) && !hidden(cell)));
 	const span = cell => Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
 	const columns = cells[0]?.reduce((n, cell) => n + span(cell), 0);
+	// Plain td-only data tables (common in transactional mail) count too:
+	// at least 2x2 with short cell text. Layout tables are already excluded
+	// above by role=presentation or nested table/img/block content.
+	const tdData = rows.length >= 2 && columns >= 2 &&
+		cells.every(row => row.every(cell => cell.textContent.trim().length <= 80));
 	return columns && columns <= 20 &&
 		cells.every(row => row.reduce((n, cell) => n + span(cell), 0) <= columns) &&
-		(cells[0].some(cell => cell.localName === 'th') || table.getAttribute('role') === 'table')
+		(cells[0].some(cell => cell.localName === 'th') || table.getAttribute('role') === 'table' || tdData)
 		? cells : null;
 }
 
@@ -90,8 +95,16 @@ export function richEmailBody(source, {showImages = false} = {}) {
 			emit(`<img src="${escapeTelegramHtml(items[0].padded)}"/>`);
 			return;
 		}
-		const data = btoa(unescape(encodeURIComponent(JSON.stringify(
-			items.map(it => ({src: it.src, w: it.w, align: it.align}))))))
+		// Base64url via TextEncoder: unescape() is not available in the
+		// Workers runtime and throwing here used to lose the whole rich
+		// body, falling back to plain text without logo/icons/table.
+		const bytes = new TextEncoder().encode(JSON.stringify(
+			items.map(it => ({src: it.src, w: it.w, align: it.align}))));
+		let binary = '';
+		for (let i = 0; i < bytes.length; i += 32768) {
+			binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+		}
+		const data = btoa(binary)
 			.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=2"/>`);
 	}

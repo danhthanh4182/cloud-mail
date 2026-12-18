@@ -107,6 +107,10 @@ const telegramService = {
 				headers: {'Content-Type': 'application/json'},
 				body: JSON.stringify(payload),
 			});
+			if (response.status >= 300) {
+				const detail = await response.text().catch(() => '');
+				console.error('Telegram API rejected', method, response.status, detail.slice(0, 300));
+			}
 			return response.status;
 		}
 
