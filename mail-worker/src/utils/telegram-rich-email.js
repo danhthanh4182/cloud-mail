@@ -93,7 +93,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		const data = btoa(unescape(encodeURIComponent(JSON.stringify(
 			items.map(it => ({src: it.src, w: it.w, align: it.align}))))))
 			.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}"/>`);
+		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=2"/>`);
 	}
 
 	function flush() {
@@ -184,9 +184,18 @@ export function richEmailBody(source, {showImages = false} = {}) {
 							? dh.v / dw.v : (isLogo ? 0.34 : 0.56);
 						f = Math.max(0.06, Math.min(0.92, f));
 						const ch = Math.max(Math.round(1200 / 4.6), Math.round(1200 * f * aspect));
-						const padded = 'https://wsrv.nl/?url=' +
+						// Two-step wsrv: first resize to the declared size on the
+						// 1200px canvas scale, then embed without enlargement
+						// (we) on a transparent canvas. A single fit=contain
+						// step upscales to fill the canvas height, making a
+						// 272px logo occupy ~64% of the bubble instead of 45%.
+						const tw = Math.round(1200 * f);
+						const th = Math.max(1, Math.round(tw * aspect));
+						const inner = 'wsrv.nl/?url=' +
 							encodeURIComponent(src.replace(/^https?:\/\//, '')) +
-							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=ffffff&output=png`;
+							`&w=${tw}&h=${th}&output=png`;
+						const padded = 'https://wsrv.nl/?url=' + encodeURIComponent(inner) +
+							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=transparent&output=png&we`;
 						if (dw && !dw.pct && dw.v <= 130) {
 							flushText();
 							collage.push({src, padded, w: dw.v, align});

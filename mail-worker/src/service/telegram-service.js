@@ -66,12 +66,17 @@ const telegramService = {
 					const url = m[1].replace(/&amp;/g, '&');
 					let ok = false;
 					try {
+						// The icon-row composite is generated on first fetch and
+						// cached by the render service: fetch it fully with a
+						// longer budget so Telegram's own fetch hits the cache
+						// instead of timing out and rejecting the whole message.
+						const isRow = url.startsWith('https://render.mail.danhthanh.dev/row');
 						const res = await fetch(url, {
 							headers: {
-								Range: 'bytes=0-1023',
+								...(isRow ? {} : {Range: 'bytes=0-1023'}),
 								'User-Agent': 'Mozilla/5.0 (compatible; CloudMailPreview/1.0; +https://mail.danhthanh.dev)',
 							},
-							signal: AbortSignal.timeout(4000),
+							signal: AbortSignal.timeout(isRow ? 15000 : 4000),
 						});
 						ok = res.status === 403 ||
 							((res.status === 200 || res.status === 206) &&
@@ -117,11 +122,22 @@ const telegramService = {
 			};
 			try {
 				if (body) {
-					const status = await send('sendRichMessage', {
+					let status = await send('sendRichMessage', {
 						...common,
 						rich_message: {html: `<p>${header.replace(/\r?\n/g, '<br>')}</p>\n${body}`},
 					});
 					if (status >= 200 && status < 300) return;
+					// One rejected media URL must not lose the whole preview:
+					// retry rich without the generated icon-row image, keeping
+					// logo, text and tables, before plain-text fallback.
+					if (status === 400 && body.includes('render.mail.danhthanh.dev/row')) {
+						const stripped = body.replace(/<img src="https:\/\/render\.mail\.danhthanh\.dev\/row[^"]*"\/>/g, '');
+						status = await send('sendRichMessage', {
+							...common,
+							rich_message: {html: `<p>${header.replace(/\r?\n/g, '<br>')}</p>\n${stripped}`},
+						});
+						if (status >= 200 && status < 300) return;
+					}
 					// Only retry a different format if Telegram rejected the request.
 					if (![400, 403, 404].includes(status)) {
 						console.error('Telegram rich notification failed', status);
