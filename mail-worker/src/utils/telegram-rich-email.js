@@ -10,6 +10,10 @@ const INLINE = new Map([
 const MAX_BLOCKS = 140;
 const MAX_IMAGES = 12;
 const MAX_HTML = 24000;
+// Padding colour matching the owner's Telegram dark bubble (#222e3a,
+// sampled from his TEST-55 screenshot). Telegram flattens transparent
+// padding in photo blocks to white, so pad with the bubble colour.
+const PAD_BG = '222e3a';
 
 export function escapeTelegramHtml(value) {
 	return String(value ?? '').replace(/[&<>"\u0000]/g, ch => ({
@@ -106,7 +110,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 		}
 		const data = btoa(binary)
 			.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=2"/>`);
+		emit(`<img src="https://render.mail.danhthanh.dev/row?d=${data}&v=3"/>`);
 	}
 
 	function flush() {
@@ -184,7 +188,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 					// One rich-message bubble in mail order. Telegram rich
 					// <img> ignores CSS size and stretches full bubble
 					// width, so images declared smaller than the 600px
-					// mail width are padded onto a 1200px white canvas
+					// mail width are padded onto a 1200px dark canvas
 					// via wsrv.nl: the image occupies declaredWidth/600
 					// of the bubble, aligned as in the mail. The canvas
 					// aspect is capped at 4.6:1 so Telegram does not
@@ -199,7 +203,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 						const ch = Math.max(Math.round(1200 / 4.6), Math.round(1200 * f * aspect));
 						// Two-step wsrv: first resize to the declared size on the
 						// 1200px canvas scale, then embed without enlargement
-						// (we) on a transparent canvas. A single fit=contain
+						// (we) on a dark canvas. A single fit=contain
 						// step upscales to fill the canvas height, making a
 						// 272px logo occupy ~64% of the bubble instead of 45%.
 						const tw = Math.round(1200 * f);
@@ -208,7 +212,7 @@ export function richEmailBody(source, {showImages = false} = {}) {
 							encodeURIComponent(src.replace(/^https?:\/\//, '')) +
 							`&w=${tw}&h=${th}&output=png`;
 						const padded = 'https://wsrv.nl/?url=' + encodeURIComponent(inner) +
-							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=transparent&output=png&we`;
+							`&w=1200&h=${ch}&fit=contain&a=${align}&bg=${PAD_BG}&output=png&we`;
 						if (dw && !dw.pct && dw.v <= 130) {
 							flushText();
 							collage.push({src, padded, w: dw.v, align});
